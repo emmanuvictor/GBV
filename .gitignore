@@ -1,0 +1,12 @@
+# Arquivos objeto compilados
+*.o
+
+# Executável final
+gbv
+
+# Arquivos de teste da biblioteca (para não enviar o container)
+*.gbv
+*.tmp
+
+# Arquivos do Windows
+*.exe
