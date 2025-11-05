@@ -470,70 +470,177 @@ int gbv_order (Library *lib, const char *archive, const char *criteria) {
     return 0;
 }
 
-int gbv_extract (const Library *lib, const char *docname, const char *output_filename) {
-    int index = gbv_find_document_index (lib, docname);
-    if (index == -1) {
-        printf ("Erro: Documento '%s' nao encontrado na biblioteca.\n", docname);
-        return -1;
+/**
+ * Deriva uma nova biblioteca com um subconjunto de documentos da original
+ * Recebe como parametro:
+ * - Ponteiro para a estrutura da biblioteca original (lib)
+ * - Nome do arquivo container original (archive)
+ * - Nome do novo arquivo container a ser criado (new_archive)
+ * return 0 sucesso, -1 erro
+ */
+int gbv_derive (const Library *lib, const char *archive, const char *unused_new_archive) {
+    (void) unused_new_archive; // parametro ignorado: novo nome será derivedo de 'archive'
+
+    // Cria nome do novo arquivo: mesmo nome da biblioteca origem acrescido de "_z"
+    char new_archive[MAX_ARCHIVE_PATH] = {0};
+    const char *last_sep = strrchr(archive, '/');
+    const char *last_dot = strrchr(archive, '.');
+
+    if (last_dot != NULL && (last_sep == NULL || last_dot > last_sep)) {
+        // Com extensao: insere "_z" antes do ponto da extensão
+        size_t base_len = (size_t)(last_dot - archive);
+
+        if (base_len + 3 + strlen(last_dot) >= sizeof(new_archive)) {
+            fprintf (stderr, "gbv_derive: nome resultante muito longo.\n");
+            return -1;
+        }
+
+        memcpy (new_archive, archive, base_len);
+        strcpy (new_archive + base_len, "_z");
+        strcpy (new_archive + base_len + 2, last_dot);
+
+    } else {
+        // Sem extensao: apenas acrescenta "_z"
+        if (strlen (archive) + 3 >= sizeof (new_archive)) {
+            fprintf (stderr, "gbv_derive: nome resultante muito longo.\n");
+            return -1;
+        }
+        snprintf (new_archive, sizeof (new_archive), "%s_z", archive);
     }
 
-    FILE *archive_fp = fopen (GBV_ARCHIVE_NAME, "rb");
+    FILE *archive_fp = fopen (archive, "rb");
     if (archive_fp == NULL) {
-        perror ("gbv_extract: Erro ao abrir a biblioteca para leitura");
+        perror ("gbv_derive: Erro ao abrir o arquivo de biblioteca original");
+        return -1;
+    }
+
+    FILE *new_archive_fp = fopen (new_archive, "wb");
+    if (new_archive_fp == NULL) {
+        perror ("gbv_derive: Erro ao criar o novo arquivo de biblioteca");
         fclose (archive_fp);
         return -1;
     }
 
-    FILE *output_fp = fopen (output_filename, "wb");
-    if (output_filename == NULL) {
-        perror ("gbv_extract: Erro ao criar o arquivo de saida");
+    // Superbloco temporario
+    GBV_Superblock sb;
+    sb.count = lib->count;
+    sb.dir_offset = sizeof (GBV_Superblock); // valor temporario, atualiza depois
+
+    if (fwrite(&sb, sizeof (GBV_Superblock), 1, new_archive_fp) != 1) {
+        perror ("gbv_derive: Erro ao escrever superbloco no novo arquivo");
         fclose (archive_fp);
+        fclose (new_archive_fp);
         return -1;
     }
 
-    long doc_offset = lib->docs[index].offset;
-    long doc_size = lib->docs[index].size;
-    long total_bytes_read = 0;
-
-    printf ("Extraindo '%s' (%ld bytes) para '%s'...\n", docname, doc_size, output_filename);
-
-    if (fseek (archive_fp, doc_offset, SEEK_SET) != 0) {
-        perror ("gbv_extract: Erro ao posicionar cursor no arquivo da biblioteca");
-        fclose (archive_fp);
-        fclose (output_fp);
-        return -1;
-    }
-
-    char buffer[BUFFER_SIZE];
-    
-    while (total_bytes_read < doc_size) {
-        long remaining_bytes = doc_size - total_bytes_read;
-        size_t bytes_to_read = (remaining_bytes > BUFFER_SIZE) ? BUFFER_SIZE : (size_t)remaining_bytes;
-
-        size_t bytes_read = fread (buffer, 1, bytes_to_read, archive_fp);
-        if (bytes_read != bytes_to_read) {
-            perror ("gbv_extract: Erro ao ler dados do arquivo da biblioteca");
+    // Cria copia local dos documentos para atualizar offsets sem alterar 'lib'
+    Document *new_docs = NULL;
+    if (lib->count > 0) {
+        new_docs = (Document *) malloc (lib->count * sizeof (Document));
+        if (new_docs == NULL) {
+            perror ("gbv_derive: Falha na alocacao de memoria");
             fclose (archive_fp);
-            fclose (output_fp);
+            fclose (new_archive_fp);
+            return -1;
+        }
+    }
+
+    // Copia dados de cada documento e recalcula offsets no novo container
+    for (int i = 0; i < lib->count; i++) {
+        const Document *src_doc = &lib->docs[i];
+
+        // Posiciona no documento original
+        if (fseek (archive_fp, src_doc->offset, SEEK_SET) != 0) {
+            perror ("gbv_derive: Erro ao posicionar no documento original");
+            free (new_docs);
+            fclose (archive_fp);
+            fclose (new_archive_fp);
             return -1;
         }
 
-        size_t bytes_written = fwrite (buffer, 1, bytes_read, output_fp);
-        if (bytes_written != bytes_read) {
-            perror ("gbv_extract: Erro ao escrever dados no arquivo de saida");
+        // Novo offset recebe posição atual no arquivo destino
+        long new_offset = ftell (new_archive_fp);
+        if (new_offset < 0) {
+            perror ("gbv_derive: ftell falhou no novo arquivo");
+            free (new_docs);
             fclose (archive_fp);
-            fclose (output_fp);
+            fclose (new_archive_fp);
             return -1;
         }
 
-        total_bytes_read += bytes_read;
+        // Copia conteudo em blocos
+        long bytes_remaining = src_doc->size;
+        char buffer[BUFFER_SIZE];
+        while (bytes_remaining > 0) {
+            size_t to_read = (bytes_remaining < (long)BUFFER_SIZE) ? (size_t) bytes_remaining : BUFFER_SIZE;
+            size_t bytes_read = fread(buffer, 1, to_read, archive_fp);
+
+            if (bytes_read != to_read) {
+                perror ("gbv_derive: Erro ao ler dados do documento original");
+                free (new_docs);
+                fclose (archive_fp);
+                fclose (new_archive_fp);
+                return -1;
+            }
+
+            size_t bytes_written = fwrite (buffer, 1, bytes_read, new_archive_fp);
+            if (bytes_written != bytes_read) {
+                perror ("gbv_derive: Erro ao escrever dados no novo arquivo");
+                free (new_docs);
+                fclose (archive_fp);
+                fclose (new_archive_fp);
+                return -1;
+            }
+
+            bytes_remaining -= (long)bytes_read;
+        }
+
+        // Prepara metadados atualizados para escrita no diretorio do novo arquivo
+        if (new_docs) {
+            new_docs[i] = *src_doc;       // preserva name size date
+            new_docs[i].offset = new_offset; // atualiza offset para o novo container
+        }
     }
 
+    // Offset onde o dir sera escrito
+    long dir_offset = ftell(new_archive_fp);
+    if (dir_offset < 0) {
+        perror ("gbv_derive: ftell falhou antes de escrever o diretorio");
+        free (new_docs);
+        fclose (archive_fp);
+        fclose (new_archive_fp);
+        return -1;
+    }
+
+    // Escreve diretorio com metadados atualizados
+    if (lib->count > 0) {
+        if (fwrite (new_docs, sizeof (Document), lib->count, new_archive_fp) != (size_t) lib->count) {
+            perror ("gbv_derive: Erro ao escrever o diretorio no novo arquivo");
+            free (new_docs);
+            fclose (archive_fp);
+            fclose (new_archive_fp);
+            return -1;
+        }
+    }
+
+    // Atualiza e escreve superbloco definitivo
+    sb.count = lib->count;
+    sb.dir_offset = dir_offset;
+    rewind (new_archive_fp);
+    if (fwrite (&sb, sizeof (GBV_Superblock), 1, new_archive_fp) != 1) {
+        perror ("gbv_derive: Erro ao atualizar o superbloco no novo arquivo");
+        free (new_docs);
+        fclose (archive_fp);
+        fclose (new_archive_fp);
+        return -1;
+    }
+
+    free (new_docs);
     fclose (archive_fp);
-    fclose (output_fp);
+    fclose (new_archive_fp); 
 
-    printf ("Documento extraido com sucesso!\n");
-
+    printf ("Um novo arquivo '.gbv' valido denominado '%s' foi criado com sucesso.\n", new_archive);
+    
     return 0;
 }
 

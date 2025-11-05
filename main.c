@@ -31,10 +31,10 @@ int main(int argc, char *argv[]) {
         gbv_view(&lib, argv[3]);
     } else if (strcmp(opcao, "-o") == 0 && argc >= 4) {
         gbv_order(&lib, biblioteca, argv[3]);
-    } else if (strcmp (opcao, "-x") == 0 && argc >= 5) {
-        gbv_extract (&lib, argv[3], argv[4]);
+    } else if (strcmp(opcao, "-z") == 0 && argc >= 4) {
+        gbv_derive(&lib, biblioteca, argv[3]);
     } else {
-        printf("Opção inválida ou argumentos insuficientes.\n");
+        printf("Opção inválida.\n");
     }
 
     gbv_close (&lib);

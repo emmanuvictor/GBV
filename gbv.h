@@ -21,7 +21,7 @@ typedef struct {
 typedef struct {
     Document *docs;        // vetor dinâmico de documentos
     int count;             // número de documentos
-} Library;
+} Library;  
 
 // Estrutura para representar o superbloco
 typedef struct {
@@ -37,7 +37,7 @@ int gbv_remove(Library *lib, const char *docname);
 int gbv_list(const Library *lib);
 int gbv_view(const Library *lib, const char *docname);
 int gbv_order(Library *lib, const char *archive, const char *criteria);
-int gbv_extract (const Library *lib, const char *docname, const char *output_filename);
+int gbv_derive (const Library *lib, const char *archive, const char *new_archive);
 
 //Funcao auxiliar para liberar a memoria                                                                               
 void gbv_close (Library *lib); //verificar se podemos fazer isso 
